@@ -86,7 +86,7 @@ def log_transform(img, c=46.0, **_):
 # ------------------------------------------------------------
 # Power-Law (Gamma) Transformation Implementation
 # ------------------------------------------------------------
-def power_law(img, c=1.0, gamma=0.5, **_):
+def power_law(img, c=1.0, gamma=1.05, **_):
     """Apply power-law (gamma) transformation: s = c * r^gamma"""
     if c is None:
         # Default normalization: c = 255 / (255^gamma)
@@ -198,7 +198,7 @@ TRANSFORMS = [
     Transform("log", "Log transformation", "Intensity", "s = c · log(1 + r)",
               (Var("c", "c", 1.0, 100.0, 46.0, 0.5),), log_transform),
     Transform("gamma", "Power-law (gamma)", "Intensity", "s = c · r<sup>γ</sup>",
-              (Var("c", "c", 0.1, 2.0, 1.0, 0.05), Var("gamma", "γ (gamma)", 0.1, 5.0, 0.5, 0.05)),
+              (Var("c", "c", 0.1, 2.0, 1.0, 0.05), Var("gamma", "γ (gamma)", 0.1, 5.0, 1.05, 0.05)),
               power_law),
     Transform("linear", "Linear contrast stretching", "Contrast",
               "s = (r − r<sub>min</sub>) / (r<sub>max</sub> − r<sub>min</sub>) · (L − 1)", (), linear_stretch),

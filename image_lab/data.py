@@ -19,6 +19,9 @@ from PIL import Image, ImageOps
 import processing as P
 
 MAX_SIDE = 2048
+# Compressed copies used by "Compress & process": longest side (px) + JPEG quality
+COMPRESS_SIDE = 256
+COMPRESS_QUALITY = 85
 EXTS = ["png", "jpg", "jpeg", "bmp", "tif", "tiff", "webp"]
 GRAY_GIF = "data:image/gif;base64,R0lGODlhAQABAIAAAC8vLwAAACH5BAEAAAAALAAAAAABAAEAAAICRAEAOw=="
 
@@ -26,16 +29,20 @@ GRAY_GIF = "data:image/gif;base64,R0lGODlhAQABAIAAAC8vLwAAACH5BAEAAAAALAAAAAABAA
 # ----------------------------------------------------------------- state ----
 def init_state():
     defaults = {
-        "imgs": [], "cur": 0, "page": 0, "tech": "negative", "results": {}, "job": None,
+        "imgs": [], "cur": 0, "page": 0, "tech": "negative", "all_techs": False, "wiz": None, "wiz_open": False,
+        "results": {}, "job": None,
         "up_gen": 0, "tab": "Workbench", "grid_page": 0, "zip_path": None, "workdir": None,
-        "processed_images": {},
     }
     for k, v in defaults.items():
         st.session_state.setdefault(k, v)
+    # Evaluation state (lazy import to avoid circular dependency)
+    import evaluation
+    evaluation.init_eval_state()
 
 
 def page_size() -> int:
-    return 8 if len(st.session_state.imgs) > 10 else 10
+    """Show 20 items per page — fewer Streamlit widgets per rerun."""
+    return 20
 
 
 def workdir() -> str:
@@ -49,6 +56,20 @@ def human(n: int) -> str:
         if n < 1024 or unit == "GB":
             return f"{n:.0f} {unit}" if unit == "B" else f"{n:.1f} {unit}"
         n /= 1024
+
+
+def dims(it: dict) -> str:
+    """Original pixel size as "W×H". Reads only the file header, once per image."""
+    if "dims" not in it:
+        try:
+            with Image.open(it["path"]) as im:
+                w, h = im.size
+                if im.getexif().get(0x0112) in (5, 6, 7, 8):  # EXIF-rotated by 90°
+                    w, h = h, w
+            it["dims"] = f"{w}×{h}"
+        except Exception:
+            it["dims"] = ""
+    return it["dims"]
 
 
 def find(item_id: str):
@@ -89,7 +110,6 @@ def add_files(files) -> int:
     # Clear processed results when new files are added
     if added > 0:
         s.results = {}
-        s.processed_images = {}
         s.zip_path = None
     return added
 
@@ -100,12 +120,17 @@ def remove(item_id: str):
     if idx is None:
         return
     it = s.imgs.pop(idx)
+    # Only delete temp copies
+    if it.get("source") in ("upload", "hf"):
+        try:
+            os.remove(it["path"])
+        except OSError:
+            pass
     try:
-        os.remove(it["path"])
+        os.remove(compressed_path(item_id))
     except OSError:
         pass
     s.results.pop(item_id, None)
-    s.processed_images.pop(item_id, None)
     if idx < s.cur:
         s.cur -= 1
     s.cur = max(0, min(s.cur, len(s.imgs) - 1))
@@ -162,14 +187,16 @@ def load_hf(ds_id: str, split: str, limit: int, stream: bool, progress=None) -> 
     # Clear processed results when new images are loaded
     if added > 0:
         st.session_state.results = {}
-        st.session_state.processed_images = {}
         st.session_state.zip_path = None
     return added
 
 
 # --------------------------------------------------------------- decoding ---
-def load_gray(path: str, max_side: int | None = MAX_SIDE):
+def load_gray(path: str, max_side: int | None = MAX_SIDE, fast: bool = False):
+    """fast=True lets JPEGs decode at reduced scale (the returned size is then reduced too)."""
     with Image.open(path) as im:
+        if fast and max_side:
+            im.draft("L", (max_side, max_side))  # no-op for non-JPEG files
         im = ImageOps.exif_transpose(im)
         size = im.size
         if im.mode in ("I;16", "I", "F"):
@@ -182,6 +209,21 @@ def load_gray(path: str, max_side: int | None = MAX_SIDE):
         if max_side and max(g.size) > max_side:
             g.thumbnail((max_side, max_side))
         return np.asarray(g, dtype=np.uint8).copy(), size
+
+
+def compressed_path(item_id: str) -> str:
+    return os.path.join(workdir(), f"{item_id}.small.jpg")
+
+
+def compress(src: str, dst: str) -> str:
+    """Write a small grayscale JPEG copy of src (reused if it already exists).
+    The original is untouched. Thread-safe: does not access session state."""
+    if not os.path.exists(dst):
+        arr, _ = load_gray(src, COMPRESS_SIDE, fast=True)
+        tmp = f"{dst}.{uuid.uuid4().hex}.tmp"
+        Image.fromarray(arr).save(tmp, "JPEG", quality=COMPRESS_QUALITY)
+        os.replace(tmp, dst)
+    return dst
 
 
 @st.cache_data(show_spinner=False, max_entries=16)
@@ -209,7 +251,7 @@ def _small_gray(path: str, size: int) -> np.ndarray:
         return np.asarray(g, dtype=np.uint8)
 
 
-@st.cache_data(show_spinner=False, max_entries=3000)
+@st.cache_data(show_spinner=False, max_entries=100)
 def thumb_uri(path: str, size: int = 64) -> str:
     try:
         return to_uri(_small_gray(path, size), size, 80)
@@ -217,7 +259,7 @@ def thumb_uri(path: str, size: int = 64) -> str:
         return GRAY_GIF
 
 
-@st.cache_data(show_spinner=False, max_entries=600)
+@st.cache_data(show_spinner=False, max_entries=50)
 def tile_uri(path: str, tech: str, params: tuple, size: int = 160) -> str:
     try:
         arr = _small_gray(path, size)
@@ -226,7 +268,14 @@ def tile_uri(path: str, tech: str, params: tuple, size: int = 160) -> str:
         return GRAY_GIF
 
 
-@st.cache_data(show_spinner=False, max_entries=400)
+@st.cache_data(show_spinner=False, max_entries=64)
+def result_uri(path: str, tech: str, params: tuple):
+    """(data-URI, "W×H") of one technique's result, cached per technique and settings."""
+    out = P.get(tech).func(load_gray_cached(path)[0], **dict(params))
+    return to_uri(out, 700), f"{out.shape[1]}×{out.shape[0]}"
+
+
+@st.cache_data(show_spinner=False, max_entries=200)
 def card_uris(path: str, tech: str, params: tuple, size: int = 360):
     """(original, result) data-URIs for a grid card. Aspect ratio is preserved."""
     try:

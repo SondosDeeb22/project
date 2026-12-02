@@ -1,5 +1,7 @@
-streamlit>=1.50,<2
+streamlit>=1.52,<2
 numpy>=1.26
+opencv-python-headless>=4.8
 pillow>=10.0
 pandas>=2.0
 datasets>=2.19
+openpyxl>=3.1
