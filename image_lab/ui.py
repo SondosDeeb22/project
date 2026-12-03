@@ -889,4 +889,4 @@ or the transformed images as a ZIP.</div>""")
 
 
 def footer():
-    md('<div class="footer"><span>© 2026 Pixio · v.1.0 · By Prof. Dr. Kamil Dimililer and Sondos Deeb. All rights reserved.</span></div>')
+    md('<div class="footer"><span>© Pixio 2026 · v.1.0 · By Prof. Dr. Kamil Dimililer and Sondos Deeb. All rights reserved.</span></div>')
