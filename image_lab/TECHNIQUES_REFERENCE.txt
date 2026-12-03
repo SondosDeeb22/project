@@ -1,0 +1,285 @@
+================================================================================
+PIXIO — TRANSFORMATIONS AND EVALUATION METRICS
+Plain-text reference extracted from the source code
+Source files: processing.py (transforms), evaluation.py (metrics)
+Notation: r = input pixel intensity, s = output pixel intensity,
+          L = number of intensity levels = 256 (8-bit), so L - 1 = 255
+          I = original image, K = processed image, M x N = image dimensions
+================================================================================
+
+
+--------------------------------------------------------------------------------
+PART 0 — PREPROCESSING
+--------------------------------------------------------------------------------
+
+0. GRAYSCALE CONVERSION
+   Function: convert_to_grayscale(image)
+   Equation:  Gray = 0.299*R + 0.587*G + 0.114*B
+   Notes: Standard luminance-weighted conversion. Channels are split in BGR
+          order (OpenCV). If the input already has 2 dimensions it is returned
+          unchanged. All transformations below operate on a uint8 grayscale
+          array and return a uint8 grayscale array.
+
+
+--------------------------------------------------------------------------------
+PART 1 — TRANSFORMATION TECHNIQUES (6 total)
+Two groups: "Intensity" (3) and "Contrast" (3)
+--------------------------------------------------------------------------------
+
+1. IMAGE NEGATIVE
+   Key: negative          Group: Intensity
+   Equation:  s = (L - 1) - r
+   With L = 256:  s = 255 - r
+   Parameters: none
+   Purpose: Flips dark and light; reveals detail hidden in bright regions.
+
+2. LOG TRANSFORMATION
+   Key: log               Group: Intensity
+   Equation:  s = c * log(1 + r)
+   Parameters:
+     c  — scaling constant. Range 1.0 to 100.0, default 46.0, step 0.5
+   Default normalization (if c is not supplied):
+     c = 255 / ln(1 + 255)
+   Implementation: computed in float64, then rounded and clipped to [0, 255].
+   Purpose: Expands dark tones and compresses bright ones; good for
+            shadowy / low-exposure images.
+
+3. POWER-LAW (GAMMA) TRANSFORMATION
+   Key: gamma             Group: Intensity
+   Equation:  s = c * r^gamma
+   Parameters:
+     c      — scaling constant. Range 0.1 to 2.0, default 1.0, step 0.05
+     gamma  — exponent. Range 0.1 to 5.0, default 1.05, step 0.05
+   Default normalization (if c is not supplied):
+     c = 255 / (255^gamma)
+   Implementation: computed in float64, then rounded and clipped to [0, 255].
+   Purpose: Brightens (gamma < 1) or darkens (gamma > 1) the midtones with a
+            single exponent.
+
+4. LINEAR CONTRAST STRETCHING
+   Key: linear            Group: Contrast
+   Equation (as displayed in the app):
+     s = (r - r_min) / (r_max - r_min) * (L - 1)
+   Equation (as implemented):
+     s = ((r - r_min) / (r_max - r_min)) * 255
+   where r_min = min intensity in the image, r_max = max intensity in the image
+   Parameters: none (r_min and r_max are measured from the image)
+   Edge case: if r_min == r_max (flat image) the image is returned unchanged.
+   Implementation: computed in float64, then rounded and clipped to [0, 255].
+   Purpose: Stretches the used intensity range to fill the whole scale.
+
+5. PIECEWISE LINEAR CONTRAST STRETCHING
+   Key: piecewise         Group: Contrast
+   Equation (as displayed):
+     s = T(r) through control points (r1, s1) and (r2, s2)
+   Equation, general form:  s = slope_i * (r - r_i) + s_i
+   Three-region implementation:
+     Region 1,  0  <  r <= r1:   s = (s1 / r1) * r
+     Region 2, r1  <  r <= r2:   s = s1 + ((s2 - s1) / (r2 - r1)) * (r - r1)
+     Region 3, r2  <  r <= 255:  s = s2 + ((255 - s2) / (255 - r2)) * (r - r2)
+   Parameters:
+     r1 — Range 1 to 253,  default 70,  step 1
+     s1 — Range 0 to 255,  default 20,  step 1
+     r2 — Range 2 to 254,  default 180, step 1
+     s2 — Range 0 to 255,  default 235, step 1
+   Clamping applied before use: r1 in [1, 254]; r2 in [r1+1, 255];
+     s1 and s2 in [0, 255].
+   Degenerate cases: if r1 == 0 then Region 1 outputs 0; if r2 == r1 then
+     Region 2 outputs s1; if r2 == 255 then Region 3 outputs s2.
+     NaN/inf are replaced (nan->0, +inf->255, -inf->0).
+   Purpose: Boosts only the intensity band of interest, leaving the rest alone.
+
+6. HISTOGRAM EQUALIZATION
+   Key: equalize          Group: Contrast
+   Equation (as displayed):  s = (L - 1) * CDF(r)
+   Equation (as implemented, per intensity level k):
+     p(k)   = h(k) / (M*N)                 (probability of intensity k)
+     CDF(k) = sum_{j=0..k} p(j)            (cumulative distribution)
+     s_k    = round((L - 1) * CDF(k)) = round(255 * CDF(k))
+   Parameters: none
+   Implementation: 256-bin histogram of the flattened image; the mapping array
+     is applied by indexing (equalized = mapping[img]).
+   Extra: this is the only transform with shows_histogram = True — the UI
+     displays before/after histograms for it.
+   Purpose: Spreads intensities evenly so every tone gets used.
+
+
+--------------------------------------------------------------------------------
+PART 2 — EVALUATION METRICS (8 total)
+Group A: "contrast" — computed on a single image (3 metrics)
+Group B: "similarity" — computed on the (original, processed) pair (5 metrics)
+Constant used throughout: EPS = 1e-6
+--------------------------------------------------------------------------------
+
+=== GROUP A: CONTRAST METRICS ===
+
+A1. ROOT-MEAN-SQUARE (RMS) CONTRAST
+    Key: rms            Group: contrast
+    Equation:  C_RMS = sqrt( (1/MN) * SUM (I_ij - mu)^2 )
+    where mu = mean intensity of the image.
+    Reported for both original and processed images.
+    Edge case: returns 0.0 for an empty array.
+    Plain meaning: How spread out the brightness values are.
+    How to read: Higher = stronger contrast (punchier image).
+                 Lower  = flatter, more washed-out.
+    Example: a flat gray image has RMS 0; a half-black/half-white image has
+             RMS approximately 127.
+    Why it matters: Shows whether a technique made the whole image more or
+             less contrasty.
+
+A2. CONTRAST IMPROVEMENT RATIO (CIR)
+    Key: cir            Group: contrast
+    Equation:  CIR = C_RMS(processed) / C_RMS(original)
+    Edge case: returns None (shown as N/A) when C_RMS(original) < EPS.
+    Plain meaning: How many times more (or less) contrast the result has.
+    How to read: > 1 = contrast went up; = 1 = unchanged; < 1 = contrast
+                 went down.
+    Tolerance used for classification: TOL = 0.005, i.e. |CIR - 1| <= 0.005
+                 counts as "effectively unchanged".
+    Example: original RMS 30, processed RMS 60 -> CIR = 2.0 (twice the
+             contrast).
+    Why it matters: Quickest single number for judging a contrast technique.
+
+A3. EFFECTIVE MEASURE OF ENHANCEMENT (EME)
+    Key: eme            Group: contrast
+    Equation:
+      EME = (20 / (k1*k2)) * SUM_over_blocks log10( (I_max + eps) /
+                                                    (I_min + eps) )
+    where the image is split into k1 x k2 non-overlapping blocks,
+      k1 = max(1, H // block_size), k2 = max(1, W // block_size),
+      I_max and I_min are the maximum and minimum intensity inside a block,
+      eps = EPS = 1e-6 (prevents division by zero).
+    Parameter: block_size — default 8 (user-adjustable in the app via
+      eval_block_size).
+    Reported for both original and processed images.
+    Plain meaning: How much contrast there is in small local patches.
+    How to read: Higher = more fine detail and edges.
+    Example: a block ranging 20 to 200 scores higher than one ranging
+             100 to 110.
+    Why it matters: Global contrast can miss local detail; EME shows whether
+             small structures (e.g. thin bones in an X-ray) stand out.
+
+=== GROUP B: SIMILARITY METRICS (original vs processed) ===
+Both images must have identical shape or a ValueError is raised.
+All computations are done in float64.
+
+B1. MEAN SQUARED ERROR (MSE)
+    Key: mse            Group: similarity
+    Equation:  MSE = (1/MN) * SUM SUM [ I(i,j) - K(i,j) ]^2
+    Plain meaning: How big the pixel changes are, with large changes
+             counting extra.
+    How to read: Lower = less change; 0 = identical images.
+    Example: a pixel going 100 -> 110 contributes 10^2 = 100; a 30-level
+             change contributes 900.
+    Why it matters: Shows how strongly a technique rewrites the image. A
+             negative transform has a high MSE by design, so high does not
+             mean bad.
+
+B2. PEAK SIGNAL-TO-NOISE RATIO (PSNR)
+    Key: psnr           Group: similarity
+    Equation:  PSNR = 10 * log10( MAX^2 / MSE )
+    where MAX = 255.0 (maximum possible pixel value for 8-bit).
+    Implementation detail: identical images give MSE = 0 (infinite PSNR);
+      the value is capped and reported as PSNR_CAP = 100.0 dB. The result
+      is also clipped with min(PSNR_CAP, ...).
+    Unit: decibels (dB).
+    Plain meaning: Same idea as MSE, flipped so bigger means closer.
+    How to read: Higher = closer to the original. Rough guide: above 30 dB
+             very close, 20-30 dB noticeable, below 20 dB strong change.
+    Why it matters: Standard quality score from compression and denoising;
+             here it shows how far a result drifted from the original.
+
+B3. STRUCTURAL SIMILARITY INDEX (SSIM)
+    Key: ssim           Group: similarity
+    Equation:
+      SSIM = ( (2*mu_x*mu_y + C1) * (2*sigma_xy + C2) ) /
+             ( (mu_x^2 + mu_y^2 + C1) * (sigma_x^2 + sigma_y^2 + C2) )
+    Constants:  C1 = (0.01 * MAX)^2,  C2 = (0.03 * MAX)^2,  MAX = 255.0
+    Window: standard 11 x 11 Gaussian window with sigma = 1.5; the local
+      means/variances/covariance are obtained with cv2.GaussianBlur.
+      If min(image dimensions) < 11, a single global window is used instead
+      (plain means over the whole image).
+    Variance/covariance from the local means:
+      sigma_x^2  = mean(x*x) - mu_x^2
+      sigma_y^2  = mean(y*y) - mu_y^2
+      sigma_xy   = mean(x*y) - mu_x*mu_y
+    Final value: the mean of the SSIM map over the image.
+    Plain meaning: Whether the two images still look structurally alike,
+             closer to how people see.
+    How to read: Close to 1 = same structure; closer to 0 = different.
+             A negative image can score near 0 or below.
+    Example: brightening an image keeps its shapes, so SSIM stays high;
+             scrambling the shapes drops it fast.
+    Why it matters: Tells you whether edges and anatomy survived the
+             technique, even if brightness changed.
+
+B4. NORMALIZED CROSS-CORRELATION (NCC)
+    Key: ncc            Group: similarity
+    Equation:
+      NCC = SUM (I - I_bar)(K - K_bar) /
+            sqrt( SUM (I - I_bar)^2 * SUM (K - K_bar)^2 )
+    where I_bar and K_bar are the mean intensities of the two images.
+    Edge case: returns None (shown as N/A) when the denominator < EPS, i.e.
+      when either image is a single flat gray level (correlation undefined).
+    Range: -1 to +1.
+    Plain meaning: Do the bright and dark areas of the two images still
+             match up?
+    How to read: 1 = same pattern; 0 = unrelated; -1 = inverted.
+    Example: a brighter copy still has NCC = 1; a negative has NCC = -1.
+    Why it matters: Ignores overall brightness and contrast shifts, so it
+             checks that the picture content is preserved.
+
+B5. MEAN ABSOLUTE ERROR (MAE)
+    Key: mae            Group: similarity
+    Equation:  MAE = (1/MN) * SUM SUM | I(i,j) - K(i,j) |
+    Unit: gray levels.
+    Plain meaning: On average, how many gray levels each pixel moved.
+    How to read: Lower = less change; 0 = identical images.
+    Example: MAE = 12 means a typical pixel is 12 levels (out of 255)
+             brighter or darker.
+    Why it matters: Easiest similarity number to read, because it is in
+             plain gray levels.
+
+
+--------------------------------------------------------------------------------
+PART 3 — REPORTED QUANTITIES AND AGGREGATION
+--------------------------------------------------------------------------------
+
+Per-image result row (evaluate_pair), all values rounded to 4 decimals:
+  rms_orig, rms_proc, cir, eme_orig, eme_proc, mse, psnr, ssim, ncc, mae
+
+Single-image mode (evaluate_single): only rms_orig and eme_orig are
+  computed; rms_proc, cir, eme_proc and all similarity metrics are None.
+
+Aggregate statistics computed per metric over all successful images:
+  mean, min, max, std (population standard deviation, numpy default)
+  Aggregated rows, in display order:
+    RMS (Original), RMS (Processed), CIR, EME (Original), EME (Processed),
+    MSE, PSNR (dB), SSIM, NCC, MAE
+
+Contrast-change distribution (mutually exclusive, tolerance TOL = 0.005):
+  pct_increased  = 100 * count(CIR > 1 + TOL) / n
+  pct_unchanged  = 100 * count(|CIR - 1| <= TOL) / n
+  pct_decreased  = 100 * count(CIR < 1 - TOL) / n
+
+Interpretation thresholds used by the automatic conclusion generator:
+  Mean CIR:        > 1.05  -> "overall gain in image contrast"
+                   0.995 to 1.05 -> "relatively stable contrast levels"
+                   < 0.995 -> "overall reduction in image contrast"
+  CIR std (sigma): <= 0.10 -> "remarkably consistent"
+                   <= 0.25 -> "moderately uniform"
+                   >  0.25 -> "noticeable variability"
+  Mean EME delta:  > +0.5 -> local contrast improved
+                   < -0.5 -> local contrast dropped
+                   otherwise -> largely steady
+  Mean SSIM:       >= 0.90 -> "stayed very close to" the original
+                   >= 0.60 -> "stayed fairly similar to"
+                   <  0.60 -> "changed substantially from"
+
+Processing note: images are downscaled to a maximum side of 1024 px before
+  evaluation; arrays are decoded on demand and discarded (never stored in
+  session state).
+
+================================================================================
+END OF REFERENCE
+================================================================================

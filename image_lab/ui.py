@@ -4,6 +4,7 @@ from __future__ import annotations
 import html
 import io
 import math
+import re
 import time
 from pathlib import Path
 
@@ -695,7 +696,7 @@ def _eval_dashboard():
                   _stat_card("↓ Contrast", f"{stats['pct_decreased']:.0f}%")]
         md('<div class="stat-row">' + "".join(cards) + '</div>')
 
-    # ---- conclusion ----
+    # ---- written conclusion ----
     if stats:
         md(_conclusion_card(stats, tech_name))
     metrics_guide()
@@ -740,57 +741,121 @@ def _eval_dashboard():
         st.rerun()
 
 
+ARROW = {"up": "\u25b2", "down": "\u25bc", "flat": "\u25cf"}
+
+
+def _dir(delta, tol=0.5):
+    """Direction class for a change: up / down / flat."""
+    return "up" if delta > tol else "down" if delta < -tol else "flat"
+
+
+def _ba_meter(title, orig, proc, hint):
+    """Before/after pair of bars on one shared scale, with the change as a badge."""
+    if orig is None or proc is None:
+        return ""
+    hi = max(orig, proc, 1e-9) * 1.08
+    d = proc - orig
+    k = _dir(d)
+    return (f'<div class="cv-m"><div class="cv-m-t"><span>{title}</span>'
+            f'<b class="{k}">{ARROW[k]} {d:+.2f}</b></div>'
+            f'<div class="cv-row"><em>before</em><div class="cv-track">'
+            f'<i class="base" style="width:{orig / hi * 100:.1f}%" title="original: {orig:.2f}"></i>'
+            f'</div><b>{orig:.2f}</b></div>'
+            f'<div class="cv-row"><em>after</em><div class="cv-track">'
+            f'<i class="{k}" style="width:{proc / hi * 100:.1f}%" title="processed: {proc:.2f}"></i>'
+            f'</div><b>{proc:.2f}</b></div>'
+            f'<small>{hint}</small></div>')
+
+
+def _gauge(title, val, hi, value_txt, scale_txt):
+    """One neutral magnitude meter on a fixed, labelled scale."""
+    if val is None:
+        return ""
+    frac = min(max(val / hi, 0.0), 1.0)
+    return (f'<div class="cv-g"><div class="cv-m-t"><span>{title}</span><b>{value_txt}</b></div>'
+            f'<div class="cv-track"><i class="neu" style="width:{frac * 100:.1f}%" '
+            f'title="{value_txt}"></i></div><small>{scale_txt}</small></div>')
+
+
 def _conclusion_card(stats, tech_name):
-    """Visual conclusion: headline, contrast split bar, before/after values, takeaways."""
+    """Page-width card: the evaluation result as a verdict, charts and written analysis."""
     n, failed, c = stats["done"], stats["failed"], stats["cir"]
     mean = c["mean"]
     if mean is None:
-        head, cls = "Contrast change could not be measured", "flat"
+        k, head = "flat", "Contrast change could not be measured"
     elif mean > 1.05:
-        head, cls = "Contrast increased overall", "up"
+        k, head = "up", "Contrast increased overall"
     elif mean >= 0.995:
-        head, cls = "Contrast stayed about the same", "flat"
+        k, head = "flat", "Contrast stayed about the same"
     else:
-        head, cls = "Contrast decreased overall", "down"
+        k, head = "down", "Contrast decreased overall"
 
-    sub = f"{tech_name} · {n:,} image{'s' if n != 1 else ''} evaluated"
+    sub = f'{n:,} image{"s" if n != 1 else ""} evaluated'
     if failed:
-        sub += f" · {failed:,} could not be read"
-    out = [f'<div class="concl"><div class="cc-head {cls}"><div><b>{head}</b><span>{sub}</span></div>'
-           + (f'<div class="cc-cir"><b>{mean:.2f}×</b><span>average contrast (CIR)</span></div>'
-              if mean is not None else "") + '</div>']
+        sub += f" \u00b7 {failed:,} could not be read"
+    out = [f'<div class="pn agg concl"><div class="pt">Conclusion'
+           f'<span>{html.escape(tech_name)}</span></div><div class="ct-body">']
 
+    # --- verdict: headline + hero CIR ---
+    hero = (f'<div class="cv-hero"><b class="{k}">{mean:.2f}\u00d7</b>'
+            f'<span>average contrast<br>(CIR)</span></div>' if mean is not None else "")
+    out.append(f'<div class="cv-head {k}"><div><b>{ARROW[k]} {head}</b>'
+               f'<span>{sub}</span></div>{hero}</div>')
+
+    # --- distribution of per-image outcomes ---
     if mean is not None:
         parts = [(stats["pct_increased"], "up", "higher contrast"),
                  (stats["pct_unchanged"], "flat", "unchanged"),
                  (stats["pct_decreased"], "down", "lower contrast")]
         parts = [p for p in parts if p[0] > 0]
-        out.append('<div class="cc-bar">'
-                   + "".join(f'<i class="{k}" style="width:{p}%"></i>' for p, k, _ in parts)
-                   + '</div><div class="cc-key">'
-                   + "".join(f'<span><i class="{k}"></i><b>{p:.0f}%</b> {lbl}</span>' for p, k, lbl in parts)
-                   + '</div>')
+        if parts:
+            out.append(f'<div class="cv-sec"><div class="cv-lbl">How the {n:,} '
+                       f'image{"s" if n != 1 else ""} responded</div><div class="cv-bar">'
+                       + "".join(f'<i class="{cls}" style="width:{pct}%" '
+                                 f'title="{pct:.0f}% {lbl}"></i>' for pct, cls, lbl in parts)
+                       + '</div><div class="cv-key">'
+                       + "".join(f'<span><i class="{cls}"></i><b>{pct:.0f}%</b> {lbl}</span>'
+                                 for pct, cls, lbl in parts)
+                       + f'</div><small class="cv-rng">CIR ranged {c["min"]:.2f}\u2013{c["max"]:.2f} '
+                         f'(\u03c3 {c["std"]:.2f})</small></div>')
 
-    def tile(title, o, p):
-        if o["mean"] is None or p["mean"] is None:
-            return ""
-        d = p["mean"] - o["mean"]
-        k = "up" if d > 0.5 else "down" if d < -0.5 else "flat"
-        arrow = {"up": "▲", "down": "▼", "flat": "●"}[k]
-        return (f'<div class="cc-tile"><span>{title}</span><div>{o["mean"]:.2f} <em>→</em> '
-                f'<b>{p["mean"]:.2f}</b></div><small class="{k}">{arrow} {d:+.2f}</small></div>')
+    # --- before / after contrast meters ---
+    meters = (_ba_meter("Global contrast (RMS)", stats["rms_orig"]["mean"], stats["rms_proc"]["mean"],
+                        "spread of brightness over the whole image")
+              + _ba_meter("Local contrast (EME)", stats["eme_orig"]["mean"], stats["eme_proc"]["mean"],
+                          "detail and edges inside small blocks"))
+    if meters:
+        out.append('<div class="cv-sec"><div class="cv-lbl">Contrast before and after</div>'
+                   f'<div class="cv-grid">{meters}</div></div>')
 
-    out.append('<div class="cc-tiles">'
-               + tile("Global contrast (RMS)", stats["rms_orig"], stats["rms_proc"])
-               + tile("Local contrast (EME)", stats["eme_orig"], stats["eme_proc"]) + '</div>')
+    # --- how far the result moved from the original ---
     if stats["ssim"]["mean"] is not None:
-        out.append('<div class="cc-tiles">'
-                   f'<div class="cc-tile"><span>Structure kept (SSIM)</span><div><b>{stats["ssim"]["mean"]:.3f}</b> <em>of 1</em></div>'
-                   '<small class="flat">1 = same structure as the original</small></div>'
-                   f'<div class="cc-tile"><span>Closeness (PSNR)</span><div><b>{stats["psnr"]["mean"]:.1f}</b> <em>dB</em></div>'
-                   '<small class="flat">higher = closer to the original</small></div>'
-                   f'<div class="cc-tile"><span>Typical pixel change (MAE)</span><div><b>{stats["mae"]["mean"]:.1f}</b> <em>gray levels</em></div>'
-                   '<small class="flat">out of 255</small></div></div>')
+        out.append('<div class="cv-sec"><div class="cv-lbl">Distance from the original</div>'
+                   '<div class="cv-grid3">'
+                   + _gauge("Structure kept (SSIM)", stats["ssim"]["mean"], 1.0,
+                            f'{stats["ssim"]["mean"]:.3f}', "scale 0 \u2192 1 \u00b7 1 = same structure")
+                   + _gauge("Closeness (PSNR)", stats["psnr"]["mean"], 40.0,
+                            f'{stats["psnr"]["mean"]:.1f} dB', "scale 0 \u2192 40 dB \u00b7 higher = closer")
+                   + _gauge("Typical pixel change (MAE)", stats["mae"]["mean"], 255.0,
+                            f'{stats["mae"]["mean"]:.1f}', "scale 0 \u2192 255 gray levels \u00b7 lower = closer")
+                   + '</div><small class="cv-note">These three measure how much the technique '
+                     'changed the image \u2014 not whether the result is better.</small></div>')
+
+    # --- written analysis ---
+    paras = []
+    for i, para in enumerate(ev.generate_conclusion(stats, tech_name).split("\n\n")):
+        para = html.escape(para.strip())
+        if not para:
+            continue
+        para = re.sub(r"\*\*(.+?)\*\*", r"<b>\1</b>", para)      # **bold**
+        para = re.sub(r"\*(.+?)\*", r"<em>\1</em>", para)          # *italic*
+        paras.append(f'<p{" class=lead" if not paras else ""}>{para}</p>')
+    if paras:
+        out.append('<div class="cv-sec cv-text"><div class="cv-lbl">In words</div>'
+                   + "".join(paras) + '</div>')
+
+    out.append('</div></div>')
+    return "".join(out)
 
 
 SYMBOLS = [("I", "original pixel"), ("K", "processed pixel"), ("M × N", "image width × height"),
