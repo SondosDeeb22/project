@@ -47,10 +47,7 @@ def global_header():
     """Unified header spanning full width of the application."""
     md(f'<div class="global-header">'
        f'<a href="/?view=landing" target="_top" style="text-decoration:none;color:inherit;display:inline-flex;align-items:center;gap:10px;cursor:pointer;">'
-       f'{LOGO}<span>Pixio</span></a>'
-       f'<span style="margin-left:auto;font-size:12px;font-weight:400;">'
-       f'<a href="/?view=landing" target="_top" style="color:var(--mu);text-decoration:none;padding:5px 12px;border-radius:4px;border:1px solid var(--b2);background:var(--b1);">'
-       f'← Landing Page</a></span></div>')
+       f'{LOGO}<span>Pixio</span></div>')
 
 
 LANDING_PAGE = Path(__file__).parent / "Pixio landing page.html"
@@ -237,7 +234,7 @@ def image_list():
 
 
 # -------------------------------------------------------- add-images wizard ---
-QUALITY = {"original": "Process original images", "compress": "Compress, then process"}
+QUALITY = {"original": "Process original images", "compress": "Resize, then process"}
 SCOPE = {"one": "Processing technique", "all": "Apply all techniques"}
 
 
@@ -892,4 +889,4 @@ or the transformed images as a ZIP.</div>""")
 
 
 def footer():
-    md('<div class="footer"><span>© 2026 Sondos Deeb  All rights reserved</span></div>')
+    md('<div class="footer"><span>© 2026 Pixio · v.1.0 · Developed by Prof. Dr. Kamil Dimililer and Sondos Deeb. All rights reserved.</span></div>')
