@@ -798,12 +798,12 @@ def _conclusion_card(stats, tech_name):
 
     # --- verdict: headline + hero CIR ---
     hero = (f'<div class="cv-hero"><b class="{k}">{mean:.2f}\u00d7</b>'
-            f'<span>average contrast<br>(CIR)</span></div>' if mean is not None else "")
+            f'<span>{"average " if n > 1 else ""}contrast<br>(CIR)</span></div>' if mean is not None else "")
     out.append(f'<div class="cv-head {k}"><div><b>{ARROW[k]} {head}</b>'
                f'<span>{sub}</span></div>{hero}</div>')
 
     # --- distribution of per-image outcomes ---
-    if mean is not None:
+    if mean is not None and n > 1:
         parts = [(stats["pct_increased"], "up", "higher contrast"),
                  (stats["pct_unchanged"], "flat", "unchanged"),
                  (stats["pct_decreased"], "down", "lower contrast")]
@@ -843,7 +843,7 @@ def _conclusion_card(stats, tech_name):
 
     # --- written analysis ---
     paras = []
-    for i, para in enumerate(ev.generate_conclusion(stats, tech_name).split("\n\n")):
+    for para in ev.generate_conclusion(stats, tech_name).split("\n\n"):
         para = html.escape(para.strip())
         if not para:
             continue
@@ -851,7 +851,7 @@ def _conclusion_card(stats, tech_name):
         para = re.sub(r"\*(.+?)\*", r"<em>\1</em>", para)          # *italic*
         paras.append(f'<p{" class=lead" if not paras else ""}>{para}</p>')
     if paras:
-        out.append('<div class="cv-sec cv-text"><div class="cv-lbl">In words</div>'
+        out.append('<div class="cv-sec cv-text">'
                    + "".join(paras) + '</div>')
 
     out.append('</div></div>')

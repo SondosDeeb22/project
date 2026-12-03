@@ -450,120 +450,106 @@ def summary_stats() -> dict | None:
 
 # ------------------------------------------------ auto conclusion -------------
 
+def _join(parts: list[str]) -> str:
+    """a, b and c"""
+    if len(parts) <= 1:
+        return "".join(parts)
+    return ", ".join(parts[:-1]) + " and " + parts[-1]
+
+
 def generate_conclusion(stats: dict, tech_name: str) -> str:
-    """Generate a cohesive, humanized, and data-driven analytical summary."""
+    """Short, plain-English summary of an evaluation run.
+
+    Written to be read out loud: short sentences, no jargon, numbers rounded to
+    the precision that actually means something. Used by the Conclusion card on
+    the Evaluate tab and by the Excel report.
+    """
     if stats is None or stats["done"] == 0:
         return "No evaluation data available to summarize."
 
-    n = stats["done"]
-    total = stats["total"]
-    failed = stats["failed"]
+    n, total, failed = stats["done"], stats["total"], stats["failed"]
+    one = n == 1
     cir_s = stats["cir"]
     rms_o, rms_p = stats["rms_orig"], stats["rms_proc"]
     eme_o, eme_p = stats["eme_orig"], stats["eme_proc"]
-
     paragraphs = []
 
-    # 1. Executive Summary
+    # 1 — what happened, in one sentence
     mean_cir = cir_s["mean"]
-    pct_inc = stats["pct_increased"]
-    pct_dec = stats["pct_decreased"]
-    pct_unc = stats["pct_unchanged"]
-
-    if mean_cir is not None:
-        if mean_cir > 1.05:
-            trend = "an overall gain in image contrast"
-        elif mean_cir >= 0.995:
-            trend = "relatively stable contrast levels"
-        else:
-            trend = "an overall reduction in image contrast"
-
-        lead = (
-            f"Evaluating **{tech_name}** across **{n:,}** image{'s' if n != 1 else ''} "
-            f"demonstrated {trend}, achieving an average Contrast Improvement Ratio (CIR) of **{mean_cir:.3f}**."
-        )
+    where = "On this image" if one else f"Across these {n:,} images"
+    if mean_cir is None:
+        lead = f"{where}, **{tech_name}** ran, but the contrast change could not be measured."
     else:
-        lead = f"Evaluated **{tech_name}** on **{n:,}** image{'s' if n != 1 else ''}."
-
-    if failed > 0:
-        lead += f" *(Note: {failed:,} of {total:,} images could not be processed due to errors.)*"
+        if mean_cir > 1.05:
+            what = f"raised contrast to about **{mean_cir:.1f}×** the original"
+        elif mean_cir >= 0.995:
+            what = "left overall contrast unchanged"
+        else:
+            what = f"reduced contrast to about **{mean_cir:.1f}×** the original"
+        label = "CIR" if one else "average CIR"
+        lead = f"{where}, **{tech_name}** {what} ({label} **{mean_cir:.2f}**)."
+    if failed:
+        lead += (f" {failed:,} of the {total:,} images could not be read and "
+                 f"{'is' if failed == 1 else 'are'} not counted here.")
     paragraphs.append(lead)
 
-    # 2. Distribution and Consistency
-    dist_parts = []
-    if mean_cir is not None:
-        breakdown = []
-        if pct_inc > 0:
-            breakdown.append(f"**{pct_inc:.0f}%** of images showed higher contrast")
-        if pct_unc > 0:
-            breakdown.append(f"**{pct_unc:.0f}%** remained virtually unchanged")
-        if pct_dec > 0:
-            breakdown.append(f"**{pct_dec:.0f}%** experienced lower contrast")
-
-        if breakdown:
-            dist_parts.append(f"Across the cohort, {', '.join(breakdown)}.")
-
-        std = cir_s["std"]
-        c_min, c_max = cir_s["min"], cir_s["max"]
-        if std is not None and c_min is not None and c_max is not None:
+    # 2 — how the individual images behaved (meaningless for a single image)
+    if not one and mean_cir is not None:
+        bits = [f"**{pct:.0f}%** {word}" for pct, word in
+                ((stats["pct_increased"], "gained contrast"),
+                 (stats["pct_unchanged"], "stayed the same"),
+                 (stats["pct_decreased"], "lost contrast")) if pct > 0]
+        spread = [f"Image by image, {_join(bits)}."] if bits else []
+        std, lo, hi = cir_s["std"], cir_s["min"], cir_s["max"]
+        if std is not None and lo is not None and hi is not None:
             if std <= 0.10:
-                dist_parts.append(
-                    f"Results were remarkably consistent across test samples, with CIR values tightly bounded "
-                    f"between {c_min:.3f} and {c_max:.3f} (σ = {std:.3f})."
-                )
+                how = "The effect was very consistent"
             elif std <= 0.25:
-                dist_parts.append(
-                    f"The effect was moderately uniform across images, spanning from {c_min:.3f} to {c_max:.3f} (σ = {std:.3f})."
-                )
+                how = "The effect was fairly consistent"
             else:
-                dist_parts.append(
-                    f"There was noticeable variability in how individual images responded, ranging widely from "
-                    f"{c_min:.3f} up to {c_max:.3f} (σ = {std:.3f}), suggesting sensitivity to initial exposure or content."
-                )
+                how = "The effect varied a lot from image to image"
+            spread.append(f"{how}: CIR ran from **{lo:.2f}** to **{hi:.2f}** (σ {std:.2f}).")
+        if spread:
+            paragraphs.append(" ".join(spread))
 
-    if dist_parts:
-        paragraphs.append(" ".join(dist_parts))
-
-    # 3. Global (RMS) & Local (EME) Details
-    metrics_detail = []
+    # 3 — global and local contrast, before and after
+    detail = []
     if rms_o["mean"] is not None and rms_p["mean"] is not None:
-        delta_rms = rms_p["mean"] - rms_o["mean"]
-        direction = "increased" if delta_rms > 0 else ("decreased" if delta_rms < 0 else "held steady")
-        metrics_detail.append(
-            f"Global Root Mean Square (RMS) contrast {direction} from **{rms_o['mean']:.2f}** to **{rms_p['mean']:.2f}** "
-            f"({'+' if delta_rms >= 0 else ''}{delta_rms:.2f} shift)."
-        )
-
-    if eme_o["mean"] is not None and eme_p["mean"] is not None:
-        delta_eme = eme_p["mean"] - eme_o["mean"]
-        if delta_eme > 0.5:
-            metrics_detail.append(
-                f"Local block contrast (EME) also improved from **{eme_o['mean']:.2f}** to **{eme_p['mean']:.2f}**, "
-                f"indicating enhanced intra-region edge definition."
-            )
-        elif delta_eme < -0.5:
-            metrics_detail.append(
-                f"Local block contrast (EME) dropped slightly from **{eme_o['mean']:.2f}** to **{eme_p['mean']:.2f}**, "
-                f"reflecting compression in local feature separation."
-            )
+        d = rms_p["mean"] - rms_o["mean"]
+        if abs(d) < 0.05:
+            detail.append(f"Overall contrast (RMS) stayed at **{rms_p['mean']:.1f}**.")
         else:
-            metrics_detail.append(
-                f"Local block contrast (EME) remained largely steady at **{eme_p['mean']:.2f}** (baseline: {eme_o['mean']:.2f})."
-            )
+            detail.append(f"Overall contrast (RMS) {'rose' if d > 0 else 'fell'} from "
+                          f"**{rms_o['mean']:.1f}** to **{rms_p['mean']:.1f}**.")
+    if eme_o["mean"] is not None and eme_p["mean"] is not None:
+        d = eme_p["mean"] - eme_o["mean"]
+        if d > 0.5:
+            detail.append(f"Local detail (EME) rose from **{eme_o['mean']:.1f}** to "
+                          f"**{eme_p['mean']:.1f}**, so small features stand out more.")
+        elif d < -0.5:
+            detail.append(f"Local detail (EME) fell from **{eme_o['mean']:.1f}** to "
+                          f"**{eme_p['mean']:.1f}**, so small features stand out less.")
+        else:
+            detail.append(f"Local detail (EME) held steady near **{eme_p['mean']:.1f}**.")
+    if detail:
+        paragraphs.append(" ".join(detail))
 
-    if metrics_detail:
-        paragraphs.append(" ".join(metrics_detail))
-
-    # 4. Similarity to the original
-    if stats["ssim"]["mean"] is not None:
-        ps = stats["psnr"]["mean"]
-        sm = stats["ssim"]["mean"]
-        level = ("stayed very close to" if sm >= 0.9 else "stayed fairly similar to" if sm >= 0.6
-                 else "changed substantially from")
-        paragraphs.append(
-            f"Compared with the originals, the processed images {level} the originals "
-            f"(mean SSIM **{sm:.3f}**, PSNR **{ps:.1f} dB**, MAE **{stats['mae']['mean']:.1f}** gray levels). "
-            f"These numbers measure how much the technique changed the image, not whether it is better.")
+    # 4 — how far the result moved from the original
+    ssim_m = stats["ssim"]["mean"]
+    if ssim_m is not None:
+        if ssim_m >= 0.90:
+            closeness = "The result still looks much like the original"
+        elif ssim_m >= 0.60:
+            closeness = "The result keeps the original's shapes, with clearly visible changes"
+        else:
+            closeness = "The result looks very different from the original"
+        line = (f"{closeness} — SSIM **{ssim_m:.2f}**, PSNR **{stats['psnr']['mean']:.1f} dB**, "
+                f"MAE **{stats['mae']['mean']:.0f}** gray levels out of 255.")
+        ncc_m = stats["ncc"]["mean"]
+        if ncc_m is not None and ncc_m <= -0.9:
+            line += " NCC is **\u22121.00**: light and dark are exactly swapped, which is what this technique does."
+        line += " These numbers say how much the image changed, not whether it got better."
+        paragraphs.append(line)
 
     return "\n\n".join(paragraphs)
 
